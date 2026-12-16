@@ -1,0 +1,57 @@
+{
+  "name": "dsh-acp-commands",
+  "description": "DeepSeek Harness 的 ACP 面 slash 命令桥接插件：把 harness 内置命令注册表（如 /compact）通过 ACP available_commands_update 通告给客户端，并拦截斜杠命令行直接执行",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --test test/"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "acp",
+    "agentclientprotocol",
+    "slash-commands"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "1.4.0",
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-brand": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-commands": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-fs": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-session-persistence": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-token-meter": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-user-approval": "0.3.0-rc.3",
+    "@deepseek-ai/schemastery": "~3.20.1",
+    "@types/node": "^22",
+    "esbuild": "^0.25",
+    "typescript": "^5.8",
+    "zod": "4.6.6"
+  }
+}
