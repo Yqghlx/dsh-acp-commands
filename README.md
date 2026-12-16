@@ -36,6 +36,9 @@ commands:
   deny: []           # 黑名单，优先于白名单；只影响"通告"，不影响手动执行
   aliases:           # 别名映射：<别名>: <注册表命令名>
     compact-now: compact
+  clientDeny:        # 按客户端隐藏通告（clientInfo.name 小写 → 命令名列表）
+    orca:
+      - compact
 ```
 
 > 设计说明：`deny` 只控制「要不要让客户端看到」。真正要禁用一个命令，应从
@@ -53,6 +56,11 @@ agent 没有该通道，于是报「/compact is not supported by this chat host�
 别名提供一个不在客户端拦截名单里的名字（如 `/compact-now`）：客户端把它
 当普通 prompt 放行，桥接侧转发到真正的命令 handler。生命周期日志按用户
 实际敲的名字记录。若你的客户端没有这类特判（如 Zed），无需配置别名。
+
+配套的 `clientDeny` 按客户端隐藏注定不可用的原生命令入口（Orca 在 ACP
+握手时声明 `clientInfo.name = "orca"`，已实测确认）：上面的配置让 Orca
+的菜单只显示 `/compact-now`，Zed 等其它客户端照常显示两者。这只影响
+菜单可见性，手动输入未通告的命令仍然照常执行。
 
 ## 挂载（acp profile，已实测）
 

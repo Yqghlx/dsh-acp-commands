@@ -131,6 +131,9 @@ export const Config: Schema<AcpConfig> = Schema.object({
     // 对特定命令名（如 Orca 对 compact/clear）的服务端外拦截——别名不在
     // 拦截名单里会被当作普通 prompt 发出，由本桥接转发执行。
     aliases: Schema.dict(Schema.string()),
+    // [acp-commands] 按客户端追加的通告黑名单：`<clientInfo.name 小写>:
+    // [命令名...]`。仅影响菜单可见性，不影响手动执行。
+    clientDeny: Schema.dict(Schema.array(Schema.string())),
   }),
 })
 
@@ -167,6 +170,9 @@ export function apply(ctx: Context, config: AcpConfig): void {
   const activating = new Set<SessionId>()
   let closed = false
   let imagePromptEnabled = false
+  // [acp-commands] 连接级客户端身份（initialize 时捕获，小写化）。
+  // 一个 stdio 进程只服务一个客户端连接，与 imagePromptEnabled 同模式。
+  let clientName: string | undefined
 
   /**
    * [acp-commands] 向单个会话通告当前生效的命令列表。
@@ -178,7 +184,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
   const publishCommands = async (record: AcpSession): Promise<void> => {
     const commands = ctx.get('commands')
     if (commands === undefined) return
-    const availableCommands = buildAvailableCommands(commands, record.agent, commandsFilter)
+    const availableCommands = buildAvailableCommands(commands, record.agent, commandsFilter, clientName)
     await record.publishCommands(availableCommands)
   }
 
@@ -261,10 +267,15 @@ export function apply(ctx: Context, config: AcpConfig): void {
   })
 
   const implementation = {
-    async initialize(_params: InitializeRequest): Promise<InitializeResponse> {
+    async initialize(params: InitializeRequest): Promise<InitializeResponse> {
       // Single-version agent: the spec's "same version if supported, else
       // the latest supported" both resolve to this server's one version.
       imagePromptEnabled = await supportsAcpImagePrompts(ctx, config.provider, config.model)
+      // [acp-commands] 捕获客户端身份用于按客户端过滤通告（如对 Orca 隐藏
+      // 被其 composer 特判拦截的命令名）。缺失或异常形态一律视为未知客户端，
+      // 走通用过滤规则。
+      const infoName: unknown = params.clientInfo?.name
+      clientName = typeof infoName === 'string' && infoName.length > 0 ? infoName.toLowerCase() : undefined
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' },

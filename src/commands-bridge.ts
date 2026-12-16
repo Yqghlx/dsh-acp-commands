@@ -30,6 +30,13 @@ export interface AcpCommandsConfig {
    * 不在客户端拦截名单里，会作为普通 prompt 发出，由服务端转发执行。
    */
   aliases?: Record<string, string>
+  /**
+   * 按客户端追加的通告黑名单：`<clientInfo.name 小写>: [命令名...]`。
+   * 仅影响对该客户端的通告（菜单可见性），不影响手动输入命令的执行。
+   * 用于对特判型客户端隐藏注定不可用的原生命令入口（如对 Orca 隐藏
+   * compact、保留别名），其它客户端不受影响。
+   */
+  clientDeny?: Record<string, string[]>
 }
 
 /** 解析完成、可直接使用的过滤规则。 */
@@ -40,6 +47,8 @@ export interface CommandsFilter {
   readonly allow: readonly string[] | undefined
   /** 黑名单；`undefined` 表示不过滤。 */
   readonly deny: readonly string[] | undefined
+  /** 按客户端名（小写）索引的追加黑名单。 */
+  readonly clientDeny: ReadonlyMap<string, readonly string[]>
 }
 
 /**
@@ -55,12 +64,20 @@ export interface CommandsFilter {
 export function resolveCommandsFilter(config: AcpCommandsConfig | undefined): CommandsFilter {
   const allow = normalizeList(config?.allow)
   const deny = normalizeList(config?.deny)
+  // 按客户端黑名单：键统一小写（clientInfo.name 大小写因客户端而异），
+  // 值为空数组的条目等于没配，直接丢弃。
+  const clientDeny = new Map<string, readonly string[]>()
+  for (const [client, names] of Object.entries(config?.clientDeny ?? {})) {
+    if (names.length === 0) continue
+    clientDeny.set(client.toLowerCase(), names)
+  }
   return {
     // `enabled: false` 是唯一的关闭方式；缺省字段一律视为启用，
     // 这样升级安装后无需改配置即可获得命令通告。
     enabled: config?.enabled !== false,
     allow,
     deny,
+    clientDeny,
   }
 }
 
@@ -80,11 +97,16 @@ function normalizeList(value: readonly string[] | undefined): readonly string[] 
  *
  * @param filter - 规范化后的过滤规则。
  * @param name - 命令名（不含斜杠）。
+ * @param clientName - 发起连接的客户端身份（`clientInfo.name`，可缺省）；
+ *   匹配 `clientDeny` 时按小写比对，命中则对该客户端隐藏。
  * @returns 是否通告。
  */
-export function isCommandAdvertised(filter: CommandsFilter, name: string): boolean {
+export function isCommandAdvertised(filter: CommandsFilter, name: string, clientName?: string): boolean {
   if (!filter.enabled) return false
   if (filter.deny?.includes(name) === true) return false
+  if (clientName !== undefined && filter.clientDeny.get(clientName.toLowerCase())?.includes(name) === true) {
+    return false
+  }
   if (filter.allow !== undefined && !filter.allow.includes(name)) return false
   return true
 }
@@ -112,17 +134,19 @@ export interface CommandListSource {
  * @param commands - harness 命令注册表（`ctx.commands`）。
  * @param agent - 接收通告的会话 agent（决定 scoped 层的生效视图）。
  * @param filter - 规范化后的过滤规则。
+ * @param clientName - 客户端身份（`clientInfo.name`），用于按客户端过滤。
  * @returns 可直接放入 `available_commands_update` 的命令数组。
  */
 export function buildAvailableCommands(
   commands: CommandListSource,
   agent: Agent,
   filter: CommandsFilter,
+  clientName?: string,
 ): AvailableCommand[] {
   if (!filter.enabled) return []
   const advertised: AvailableCommand[] = []
   for (const descriptor of commands.list(agent)) {
-    if (!isCommandAdvertised(filter, descriptor.name)) continue
+    if (!isCommandAdvertised(filter, descriptor.name, clientName)) continue
     advertised.push({
       name: descriptor.name,
       description: descriptor.description,

@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import type { CommandDescriptor } from '@deepseek-ai/dsh-commands'
+import type { CommandDescriptor, CommandInvocation } from '@deepseek-ai/dsh-commands'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import {
   buildAliasDefinition,
@@ -167,13 +167,13 @@ describe('resolveCommandAliases', () => {
 describe('buildAliasDefinition', () => {
   /** 构造目标命令桩：记录收到的 invocation。 */
   function stubTarget() {
-    const calls: unknown[] = []
+    const calls: CommandInvocation[] = []
     return {
       calls,
       definition: {
         name: 'compact',
         description: 'Compact older conversation history',
-        handler: (invocation: never) => {
+        handler: (invocation: CommandInvocation) => {
           calls.push(invocation)
           return { kind: 'success' as const, text: 'Compacted.' }
         },
@@ -181,13 +181,14 @@ describe('buildAliasDefinition', () => {
     }
   }
 
+  // brandString 的品牌类型在测试里不便构造，双重断言注入最小桩对象。
   const BASE_INVOCATION = {
     commandId: 'cmd-x-1',
     agent: AGENT,
     rawInput: '',
     attachments: [],
     signal: new AbortController().signal,
-  }
+  } as unknown as CommandInvocation
 
   it('元数据指向别名并说明是转发', () => {
     const alias = buildAliasDefinition('compact-now', 'compact', () => undefined)
@@ -198,7 +199,7 @@ describe('buildAliasDefinition', () => {
   it('命中目标时透传 invocation 并返回其结果', async () => {
     const target = stubTarget()
     const alias = buildAliasDefinition('compact-now', 'compact', () => target.definition)
-    const result = await alias.handler(BASE_INVOCATION as never)
+    const result = await alias.handler(BASE_INVOCATION)
     assert.deepEqual(result, { kind: 'success', text: 'Compacted.' })
     assert.equal(target.calls.length, 1)
     assert.equal((target.calls[0] as typeof BASE_INVOCATION).commandId, 'cmd-x-1')
@@ -206,7 +207,7 @@ describe('buildAliasDefinition', () => {
 
   it('目标缺席时返回可读的错误结果而非抛异常', async () => {
     const alias = buildAliasDefinition('compact-now', 'compact', () => undefined)
-    const result = await alias.handler(BASE_INVOCATION as never)
+    const result = await alias.handler(BASE_INVOCATION)
     assert.deepEqual(result, {
       kind: 'error',
       text: '/compact is not registered in this session.',
@@ -216,10 +217,48 @@ describe('buildAliasDefinition', () => {
   it('懒解析：目标晚注册也能命中（每次调用重新解析）', async () => {
     let target: ReturnType<typeof stubTarget>['definition'] | undefined
     const alias = buildAliasDefinition('compact-now', 'compact', () => target)
-    const miss = await alias.handler(BASE_INVOCATION as never)
+    const miss = await alias.handler(BASE_INVOCATION)
     assert.equal(miss.kind, 'error')
     target = stubTarget().definition
-    const hit = await alias.handler(BASE_INVOCATION as never)
+    const hit = await alias.handler(BASE_INVOCATION)
     assert.equal(hit.kind, 'success')
+  })
+})
+
+describe('clientDeny（按客户端过滤通告）', () => {
+  it('配置键统一小写、空数组条目丢弃', () => {
+    const filter = resolveCommandsFilter({ clientDeny: { Orca: ['compact'], zed: [] } })
+    assert.deepEqual([...filter.clientDeny.keys()], ['orca'])
+  })
+
+  it('命中客户端黑名单的命令对该客户端隐藏', () => {
+    const filter = resolveCommandsFilter({ clientDeny: { orca: ['compact'] } })
+    assert.equal(isCommandAdvertised(filter, 'compact', 'orca'), false)
+    assert.equal(isCommandAdvertised(filter, 'compact', 'ORCA'), false)
+    assert.equal(isCommandAdvertised(filter, 'compact', 'zed'), true)
+    assert.equal(isCommandAdvertised(filter, 'compact'), true)
+  })
+
+  it('客户端黑名单不影响其它客户端与未知客户端', () => {
+    const filter = resolveCommandsFilter({ clientDeny: { orca: ['compact'] } })
+    assert.equal(isCommandAdvertised(filter, 'compact-now', 'orca'), true)
+    assert.equal(isCommandAdvertised(filter, 'compact', undefined), true)
+  })
+
+  it('与全局 deny 独立生效、与 allow 组合生效', () => {
+    const globalDeny = resolveCommandsFilter({ deny: ['goal'] })
+    assert.equal(isCommandAdvertised(globalDeny, 'goal', 'orca'), false)
+    const withAllow = resolveCommandsFilter({ allow: ['compact', 'goal'], clientDeny: { orca: ['compact'] } })
+    assert.equal(isCommandAdvertised(withAllow, 'compact', 'orca'), false)
+    assert.equal(isCommandAdvertised(withAllow, 'goal', 'orca'), true)
+  })
+
+  it('buildAvailableCommands 按客户端身份产出不同列表', () => {
+    const registry = stubRegistry(FULL_DESCRIPTORS)
+    const filter = resolveCommandsFilter({ clientDeny: { orca: ['compact'] } })
+    const forOrca = buildAvailableCommands(registry, AGENT, filter, 'orca')
+    assert.deepEqual(forOrca.map(c => c.name), ['goal', 'review-image'])
+    const forOthers = buildAvailableCommands(registry, AGENT, filter)
+    assert.deepEqual(forOthers.map(c => c.name), ['compact', 'goal', 'review-image'])
   })
 })
