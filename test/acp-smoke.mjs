@@ -129,6 +129,8 @@ try {
   const names = (adv?.update?.availableCommands ?? []).map(c => c.name)
   check('收到命令通告', names.length > 0, `共 ${names.length} 条: ${names.join(', ')}`)
   check('通告包含 /compact', names.includes('compact'))
+  check('通告包含别名 /compact-now（若已配置）', names.includes('compact-now'),
+    names.includes('compact-now') ? '' : '（未配置别名则跳过）')
 
   // 3. /compact 拦截：空会话应得到命令结果文本，且不产生模型输出。
   const beforeCompact = countChunks(sessionId)
@@ -141,6 +143,19 @@ try {
   check('/compact 返回命令结果文本（非模型输出）',
     /ompact/.test(compactText) && compactText.length < 500,
     `文本: ${JSON.stringify(compactText.slice(0, 120))}`)
+
+  // 3.5 别名链路：别名直通 → 桥接转发到 compact 的 handler。
+  if (names.includes('compact-now')) {
+    const beforeAlias = countChunks(sessionId)
+    const aliasReply = await request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text: '/compact-now' }],
+    }, 60000)
+    const aliasText = chunksSince(sessionId, beforeAlias)
+    check('/compact-now 以 end_turn 结束', aliasReply?.stopReason === 'end_turn', `stopReason=${aliasReply?.stopReason}`)
+    check('/compact-now 转发到 compact 并返回结果', /ompact/.test(aliasText) && aliasText.length < 500,
+      `文本: ${JSON.stringify(aliasText.slice(0, 120))}`)
+  }
 
   // 4. 非命令文本照常进入模型（真实 LLM 调用）。
   if (SKIP_MODEL) {

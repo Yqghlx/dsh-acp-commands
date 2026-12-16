@@ -34,10 +34,25 @@ commands:
   enabled: true      # 缺省 true；false = 关闭通告与拦截
   allow: []          # 白名单；空/缺省 = 全部通告
   deny: []           # 黑名单，优先于白名单；只影响"通告"，不影响手动执行
+  aliases:           # 别名映射：<别名>: <注册表命令名>
+    compact-now: compact
 ```
 
 > 设计说明：`deny` 只控制「要不要让客户端看到」。真正要禁用一个命令，应从
 > harness 侧卸载对应命令插件（如 `@deepseek-ai/dsh-command-compact`）。
+
+### 为什么需要别名（`aliases`）
+
+部分 ACP 客户端的 composer 会对特定命令名做**客户端特判**，agent 通告的
+同名命令根本到不了服务端。实测 Orca：分发器按写死名单
+`{model, effort, clear, compact}` 无条件拦截命令名（不分 agent 类型），
+`compact`/`clear` 随后要求宿主提供 `runConversationCommand` 回调——ACP 型
+agent 没有该通道，于是报「/compact is not supported by this chat host」，
+而命令菜单却照常显示通告的 `/compact`（菜单与分发器逻辑不一致）。
+
+别名提供一个不在客户端拦截名单里的名字（如 `/compact-now`）：客户端把它
+当普通 prompt 放行，桥接侧转发到真正的命令 handler。生命周期日志按用户
+实际敲的名字记录。若你的客户端没有这类特判（如 Zed），无需配置别名。
 
 ## 挂载（acp profile，已实测）
 
@@ -58,11 +73,13 @@ commands:
       # 仅在持有 DeepSeek 官方凭证的部署可用）。写你的实际路由：
       provider: cc-switch-zhipu-glm
       model: glm-5.3-flash
-      # 命令过滤（可省略，缺省全量通告）
+      # 命令过滤与别名（可省略，缺省全量通告、无别名）
       # commands:
       #   enabled: true
       #   allow: []
       #   deny: []
+      #   aliases:
+      #     compact-now: compact   # Orca 等拦截 /compact 的客户端需要
 ```
 
 模型路由对应的 API key 通过环境变量提供（如上例为

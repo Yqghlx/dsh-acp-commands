@@ -70,8 +70,14 @@ import { supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
 import { AcpModelConfigError } from './model-control.ts'
 import { AcpSession } from './session.ts'
-// [acp-commands] 命令桥接纯逻辑：过滤规则与通告映射。
-import { buildAvailableCommands, resolveCommandsFilter, type AcpCommandsConfig } from './commands-bridge.ts'
+// [acp-commands] 命令桥接纯逻辑：过滤规则、通告映射与别名定义。
+import {
+  buildAliasDefinition,
+  buildAvailableCommands,
+  resolveCommandAliases,
+  resolveCommandsFilter,
+  type AcpCommandsConfig,
+} from './commands-bridge.ts'
 
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 100
 
@@ -121,6 +127,10 @@ export const Config: Schema<AcpConfig> = Schema.object({
     enabled: Schema.boolean(),
     allow: Schema.array(Schema.string()),
     deny: Schema.array(Schema.string()),
+    // [acp-commands] 别名映射：`<别名>: <注册表命令名>`。用于绕过客户端
+    // 对特定命令名（如 Orca 对 compact/clear）的服务端外拦截——别名不在
+    // 拦截名单里会被当作普通 prompt 发出，由本桥接转发执行。
+    aliases: Schema.dict(Schema.string()),
   }),
 })
 
@@ -137,6 +147,22 @@ export function apply(ctx: Context, config: AcpConfig): void {
   const sessionListPageSize = resolveSessionListPageSize(config.sessionListPageSize)
   // [acp-commands] 应用启动时一次性收敛过滤规则；命令通告统一走 publishCommands。
   const commandsFilter = resolveCommandsFilter(config.commands)
+  // [acp-commands] 注册别名命令：绕过客户端对特定命令名的 composer 特判
+  // （实测 Orca 无条件拦截 compact/clear 两个名字，agent 通告的同名命令
+  // 到不了服务端）。别名走全局注册层，随本插件卸载自动注销；目标命令在
+  // 调用时懒解析，与本插件/目标插件的加载顺序无关。
+  const commandAliases = resolveCommandAliases(config.commands?.aliases)
+  if (commandAliases.size > 0) {
+    const commands = ctx.commands
+    for (const [alias, target] of commandAliases) {
+      const disposer = commands.register(
+        buildAliasDefinition(alias, target, agent => commands.find(agent, target)),
+      )
+      // effect 的 execute 必须**返回**清理函数（由 cordis 在卸载时调用），
+      // 而不是直接传清理函数本身——那样会在注册时被立即执行、当场注销。
+      ctx.effect(() => disposer, `acp-commands.alias.${alias}`)
+    }
+  }
   const sessions = new Map<SessionId, AcpSession>()
   const activating = new Set<SessionId>()
   let closed = false

@@ -10,8 +10,10 @@ import { describe, it } from 'node:test'
 import type { CommandDescriptor } from '@deepseek-ai/dsh-commands'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import {
+  buildAliasDefinition,
   buildAvailableCommands,
   isCommandAdvertised,
+  resolveCommandAliases,
   resolveCommandsFilter,
   singleCommandLine,
   type CommandListSource,
@@ -138,5 +140,86 @@ describe('singleCommandLine', () => {
   it('非 text 块返回 undefined', () => {
     const content = [{ type: 'resource_link', name: 'x', uri: 'file:///x' }] as never as Parameters<typeof singleCommandLine>[0]
     assert.equal(singleCommandLine(content), undefined)
+  })
+})
+
+describe('resolveCommandAliases', () => {
+  it('缺省返回空 Map', () => {
+    assert.equal(resolveCommandAliases(undefined).size, 0)
+  })
+
+  it('合法映射原样保留', () => {
+    const result = resolveCommandAliases({ 'compact-now': 'compact' })
+    assert.deepEqual([...result], [['compact-now', 'compact']])
+  })
+
+  it('别名/目标名字不合法时抛错', () => {
+    assert.throws(() => resolveCommandAliases({ 'Compact-Now': 'compact' }), /alias name/)
+    assert.throws(() => resolveCommandAliases({ 'ok': '大写' }), /target/)
+    assert.throws(() => resolveCommandAliases({ 'ok': '' }), /target/)
+  })
+
+  it('别名与目标同名时抛错', () => {
+    assert.throws(() => resolveCommandAliases({ compact: 'compact' }), /must differ/)
+  })
+})
+
+describe('buildAliasDefinition', () => {
+  /** 构造目标命令桩：记录收到的 invocation。 */
+  function stubTarget() {
+    const calls: unknown[] = []
+    return {
+      calls,
+      definition: {
+        name: 'compact',
+        description: 'Compact older conversation history',
+        handler: (invocation: never) => {
+          calls.push(invocation)
+          return { kind: 'success' as const, text: 'Compacted.' }
+        },
+      },
+    }
+  }
+
+  const BASE_INVOCATION = {
+    commandId: 'cmd-x-1',
+    agent: AGENT,
+    rawInput: '',
+    attachments: [],
+    signal: new AbortController().signal,
+  }
+
+  it('元数据指向别名并说明是转发', () => {
+    const alias = buildAliasDefinition('compact-now', 'compact', () => undefined)
+    assert.equal(alias.name, 'compact-now')
+    assert.match(alias.description, /Alias of \/compact/)
+  })
+
+  it('命中目标时透传 invocation 并返回其结果', async () => {
+    const target = stubTarget()
+    const alias = buildAliasDefinition('compact-now', 'compact', () => target.definition)
+    const result = await alias.handler(BASE_INVOCATION as never)
+    assert.deepEqual(result, { kind: 'success', text: 'Compacted.' })
+    assert.equal(target.calls.length, 1)
+    assert.equal((target.calls[0] as typeof BASE_INVOCATION).commandId, 'cmd-x-1')
+  })
+
+  it('目标缺席时返回可读的错误结果而非抛异常', async () => {
+    const alias = buildAliasDefinition('compact-now', 'compact', () => undefined)
+    const result = await alias.handler(BASE_INVOCATION as never)
+    assert.deepEqual(result, {
+      kind: 'error',
+      text: '/compact is not registered in this session.',
+    })
+  })
+
+  it('懒解析：目标晚注册也能命中（每次调用重新解析）', async () => {
+    let target: ReturnType<typeof stubTarget>['definition'] | undefined
+    const alias = buildAliasDefinition('compact-now', 'compact', () => target)
+    const miss = await alias.handler(BASE_INVOCATION as never)
+    assert.equal(miss.kind, 'error')
+    target = stubTarget().definition
+    const hit = await alias.handler(BASE_INVOCATION as never)
+    assert.equal(hit.kind, 'success')
   })
 })

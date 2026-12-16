@@ -9,7 +9,7 @@
  */
 
 import type { AvailableCommand } from '@agentclientprotocol/sdk'
-import type { CommandDescriptor } from '@deepseek-ai/dsh-commands'
+import type { CommandDefinition, CommandDescriptor } from '@deepseek-ai/dsh-commands'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 
@@ -24,6 +24,12 @@ export interface AcpCommandsConfig {
   allow?: string[]
   /** 命令名黑名单，优先级高于白名单；被排除的命令不做通告。 */
   deny?: string[]
+  /**
+   * 别名映射：`<别名>: <注册表命令名>`。为被客户端 composer 特判拦截的
+   * 命令名（实测 Orca 拦截 compact/clear）提供一个可直通的分身——别名
+   * 不在客户端拦截名单里，会作为普通 prompt 发出，由服务端转发执行。
+   */
+  aliases?: Record<string, string>
 }
 
 /** 解析完成、可直接使用的过滤规则。 */
@@ -146,4 +152,72 @@ export function singleCommandLine(content: readonly ContentBlock[]): string | un
   const block = content[0]
   if (block === undefined || block.type !== 'text') return undefined
   return block.text
+}
+
+/** 与 harness 命令注册表一致的命令名约束（`^[a-z][a-z0-9_-]*$`）。 */
+const COMMAND_NAME = /^[a-z][a-z0-9_-]*$/u
+
+/**
+ * 校验并规范化别名映射配置。
+ *
+ * 为什么存在这个功能：部分 ACP 客户端（实测 Orca）在 composer 里对
+ * `compact`/`clear` 这类名字做了不分 agent 类型的客户端特判，agent 通告
+ * 的同名命令永远到不了服务端。别名提供一个不在特判名单里的名字，客户端
+ * 原样放行，服务端转发到真正的命令。
+ *
+ * @param aliases - 配置的别名映射（别名 → 注册表命令名）。
+ * @returns 规范化后的映射；输入缺省/为空时返回空 Map。
+ * @throws 名字不合法或别名与目标同名时抛错（让激活阶段大声失败）。
+ */
+export function resolveCommandAliases(aliases: Readonly<Record<string, string>> | undefined): Map<string, string> {
+  const resolved = new Map<string, string>()
+  if (aliases === undefined) return resolved
+  for (const [alias, target] of Object.entries(aliases)) {
+    if (!COMMAND_NAME.test(alias)) {
+      throw new Error(`acp-commands: alias name "${alias}" must match ${String(COMMAND_NAME)}`)
+    }
+    if (typeof target !== 'string' || !COMMAND_NAME.test(target)) {
+      throw new Error(`acp-commands: alias "${alias}" target "${String(target)}" must match ${String(COMMAND_NAME)}`)
+    }
+    if (alias === target) {
+      throw new Error(`acp-commands: alias "${alias}" must differ from its target`)
+    }
+    resolved.set(alias, target)
+  }
+  return resolved
+}
+
+/**
+ * 构建一个别名命令定义：以自己的名字注册，执行时转发到目标命令的 handler。
+ *
+ * 设计要点：
+ * - 目标采用**调用时懒解析**（而非注册时快照）：命令注册顺序不受插件加载
+ *   顺序影响，目标晚于本插件注册也能命中；目标缺席时返回明确的错误结果，
+ *   而不是抛异常（与命令结果的语义一致，客户端能看到可读的失败文案）。
+ * - 转发直接复用目标的 handler，invocation 原样透传。生命周期日志
+ *   （command/run、command/done）由注册表按**别名**记录——这正是期望行为：
+ *   会话日志如实反映用户敲的是哪个名字。
+ *
+ * @param alias - 别名命令名（不含斜杠）。
+ * @param target - 真实命令名（不含斜杠）。
+ * @param resolveTarget - 调用时按 agent 解析目标命令定义的函数
+ *   （通常是 `(agent) => ctx.commands.find(agent, target)`）。
+ * @returns 可交给 `ctx.commands.register()` 的命令定义。
+ */
+export function buildAliasDefinition(
+  alias: string,
+  target: string,
+  resolveTarget: (agent: Agent) => CommandDefinition | undefined,
+): CommandDefinition {
+  return {
+    name: alias,
+    description: `Alias of /${target}. Workaround for clients that intercept the original command name.`,
+    handler: async (invocation) => {
+      const targetDefinition = resolveTarget(invocation.agent)
+      if (targetDefinition === undefined) {
+        return { kind: 'error', text: `/${target} is not registered in this session.` }
+      }
+      return targetDefinition.handler(invocation)
+    },
+  }
 }
